@@ -1,64 +1,82 @@
 const allowedAnswers = ['I forgive you', 'I need time', "I'm not ready"];
+const apiUrl = '../backend/api.php';
+const loginUrl = '../backend/admin-login.php';
+const logoutUrl = '../backend/admin-logout.php';
+const loginView = document.getElementById('loginView');
+const dashboardView = document.getElementById('dashboardView');
+const loginForm = document.getElementById('loginForm');
+const loginError = document.getElementById('loginError');
 let loadingAnswers = false;
 let mutatingAnswer = false;
 let editingAnswer = false;
 
-async function loadAnswers() {
+function showLogin(message = '') {
+  loginView.hidden = false;
+  dashboardView.hidden = true;
+  loginError.textContent = message;
+  loginError.hidden = !message;
+  if (!message) document.getElementById('adminPassword').focus();
+}
+
+function showDashboard() {
+  loginView.hidden = true;
+  dashboardView.hidden = false;
+}
+
+function showDashboardMessage(message) {
+  const element = document.getElementById('dashboardMessage');
+  element.textContent = message;
+  element.hidden = !message;
+  element.classList.toggle('is-error', Boolean(message));
+}
+
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, options);
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`The server returned an invalid response (${response.status}).`);
+  }
+  if (!response.ok || !data.ok) {
+    const error = new Error(data.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+async function loadAnswers(initial = false) {
   if (loadingAnswers || mutatingAnswer || editingAnswer) return;
   loadingAnswers = true;
-
   const status = document.querySelector('.status');
   const statusLabel = status.lastChild;
-  let answers;
-  let serverAvailable = false;
-  let sessionExpired = false;
-  let timeout;
 
   try {
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 3000);
-    const response = await fetch('../backend/api.php', { signal: controller.signal });
-    if (response.status === 401) {
-      sessionExpired = true;
-      throw new Error('Admin login required');
-    }
-    if (!response.ok) throw new Error(`Answer check failed (${response.status})`);
-    const data = await response.json();
-    if (!data.ok || !Array.isArray(data.answers)) throw new Error('Invalid answer response');
-    answers = data.answers;
-    serverAvailable = true;
+    const data = await requestJson(apiUrl);
+    if (!Array.isArray(data.answers)) throw new Error('The server returned an invalid answer list.');
+    showDashboard();
     status.classList.remove('offline');
     statusLabel.textContent = ' Monitoring answers';
     showDashboardMessage('');
-  } catch (_) {
-    if (sessionExpired) {
-      answers = [];
-      status.classList.add('offline');
-      statusLabel.textContent = ' Admin login required';
-      showDashboardMessage('Your admin session expired. Reload the page and sign in again.');
+    renderAnswers(data.answers);
+  } catch (error) {
+    if (error.status === 401) {
+      showLogin();
+    } else if (initial) {
+      showLogin(`Could not verify admin access. ${error.message}`);
     } else {
-      try {
-        const savedAnswers = JSON.parse(localStorage.getItem('apologyAnswers') || '[]');
-        if (!Array.isArray(savedAnswers)) throw new Error('Invalid saved answers');
-        answers = savedAnswers.map((item) => ({
-          answer: item.answer,
-          timestamp: item.timestamp
-        }));
-      } catch (_) {
-        answers = [];
-        status.classList.add('offline');
-        statusLabel.textContent = ' Unable to load answers';
-      }
-      if (statusLabel.textContent !== ' Unable to load answers') {
-        status.classList.add('offline');
-        statusLabel.textContent = ' Showing saved answers (server unavailable)';
-      }
+      showDashboard();
+      status.classList.add('offline');
+      statusLabel.textContent = ' Unable to load answers';
+      showDashboardMessage(`Could not load responses. ${error.message}`);
     }
   } finally {
-    clearTimeout(timeout);
     loadingAnswers = false;
   }
+}
 
+function renderAnswers(answers) {
   document.getElementById('totalCount').textContent = answers.length;
   document.getElementById('forgivenCount').textContent = answers.filter((item) => item.answer === 'I forgive you').length;
   document.getElementById('timeCount').textContent = answers.filter((item) => item.answer === 'I need time').length;
@@ -71,7 +89,7 @@ async function loadAnswers() {
 
   answers.forEach((item) => {
     const row = document.createElement('tr');
-    row.dataset.id = serverAvailable && item.id ? String(item.id) : '';
+    row.dataset.id = String(item.id || '');
 
     const answerCell = document.createElement('td');
     const pill = document.createElement('span');
@@ -115,13 +133,6 @@ function createActionButton(action, label, variant, answer) {
   return button;
 }
 
-function showDashboardMessage(message) {
-  const element = document.getElementById('dashboardMessage');
-  element.textContent = message;
-  element.hidden = !message;
-  element.classList.toggle('is-error', Boolean(message));
-}
-
 function startEditing(row) {
   const currentAnswer = row.cells[0].querySelector('.answer-pill').textContent;
   const select = document.createElement('select');
@@ -149,30 +160,24 @@ async function mutateAnswer(button, method, payload) {
   const originalLabel = button.textContent;
   button.disabled = true;
   button.textContent = method === 'DELETE' ? 'Deleting…' : 'Saving…';
-  let timeout;
   let saved = false;
 
   try {
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 3000);
-    const response = await fetch('../backend/api.php', {
+    await requestJson(apiUrl, {
       method,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: controller.signal
+      body: JSON.stringify(payload)
     });
-    const data = await response.json();
-    if (!response.ok || !data.ok) {
-      throw new Error(data.error || `Request failed (${response.status})`);
-    }
     saved = true;
     showDashboardMessage('');
   } catch (error) {
-    const action = method === 'DELETE' ? 'delete' : 'save';
-    const reason = error.name === 'AbortError' ? 'The request timed out.' : error.message;
-    showDashboardMessage(`Could not ${action} the response. ${reason}`);
+    if (error.status === 401) {
+      showLogin();
+    } else {
+      const action = method === 'DELETE' ? 'delete' : 'save';
+      showDashboardMessage(`Could not ${action} the response. ${error.message}`);
+    }
   } finally {
-    clearTimeout(timeout);
     mutatingAnswer = false;
     button.disabled = false;
     button.textContent = originalLabel;
@@ -183,6 +188,39 @@ async function mutateAnswer(button, method, payload) {
     await loadAnswers();
   }
 }
+
+loginForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = loginForm.querySelector('button[type="submit"]');
+  button.disabled = true;
+  loginError.hidden = true;
+
+  try {
+    await requestJson(loginUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: new FormData(loginForm).get('password') })
+    });
+    loginForm.reset();
+    showDashboard();
+    await loadAnswers();
+  } catch (error) {
+    loginError.textContent = error.message;
+    loginError.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('logoutForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await requestJson(logoutUrl, { method: 'POST' });
+    showLogin();
+  } catch (error) {
+    showDashboardMessage(`Could not sign out. ${error.message}`);
+  }
+});
 
 document.getElementById('answersBody').addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
@@ -206,6 +244,8 @@ document.getElementById('answersBody').addEventListener('click', async (event) =
   }
 });
 
-document.getElementById('refreshButton').addEventListener('click', loadAnswers);
-loadAnswers();
-setInterval(loadAnswers, 10000);
+document.getElementById('refreshButton').addEventListener('click', () => loadAnswers());
+loadAnswers(true);
+setInterval(() => {
+  if (!dashboardView.hidden) loadAnswers();
+}, 10000);

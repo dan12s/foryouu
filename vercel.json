@@ -1,0 +1,9 @@
+{
+  "outputDirectory": "frontend",
+  "rewrites": [
+    { "source": "/backend/api.php", "destination": "/api/answers" },
+    { "source": "/backend/admin-login.php", "destination": "/api/admin-login" },
+    { "source": "/backend/admin-logout.php", "destination": "/api/admin-logout" },
+    { "source": "/admin", "destination": "/admin.html" }
+  ]
+}
